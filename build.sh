@@ -24,7 +24,7 @@ done
 
 mkdir -p build
 
-# Windows x64 bridge, loaded by OptiScaler through Wine.
+# Windows x64 bridge for Wine and Proton.
 "$compiler" --target=x86_64-w64-windows-gnu -std=c11 -O1 -ffreestanding \
   -fno-builtin -fno-stack-protector -mno-stack-arg-probe -Wall -Wextra \
   -Werror -Wno-missing-field-initializers -idirafter /usr/include \
@@ -71,7 +71,5 @@ gcc -std=c11 -shared -fPIC -fvisibility=hidden -O2 -Wall -Wextra -Werror -Wno-mi
   -Ibuild layer.c -o build/libnative_fsr4_layer.so -lpthread -ldl -Wl,-Bsymbolic
 printf 'Built build/amd_fidelityfx_vk.dll and build/libnative_fsr4_layer.so\n'
 printf '%s\n' \
-  'No distributed layer JSON, controls file or launcher script is needed.' \
-  'Copy the new bridge DLL and .so beside the three AMD companion/provider DLLs.' \
-  'Keep the tested OptiScaler.ini native Vulkan settings.' \
-  'LD_PRELOAD="libnative_fsr4_layer.so${LD_PRELOAD:+:$LD_PRELOAD}" %command%'
+  'For Deadlock, follow README.md to copy the bridge and three AMD DLLs beside deadlock.exe.' \
+  'For Enshrouded, use OptiScaler 0.9.5 or newer.'
