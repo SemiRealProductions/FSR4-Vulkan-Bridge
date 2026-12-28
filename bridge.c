@@ -1,51 +1,6 @@
-/* Experimental legacy FFX Vulkan DLL interface for OptiScaler 0.9.4.
- * Public FFX signatures/resources are unchanged. The driver provider and copied
- * signed companion DLLs live beside this bridge in its separate testing folder.
- */
-/* ---- AMD provider interface ---- */
-#ifndef INVESTIGATION_PROVIDER_ABI_H
-#define INVESTIGATION_PROVIDER_ABI_H
+/* Windows x64 FFX bridge for the Vulkan loader in AMD FSR SDK 2.4.0. */
 #include <stdint.h>
 #include <stddef.h>
-
-/* Recovered for amdvkffx64.dll SHA256 80e761f7...bc58bd, Windows x64 only.
- * Evidence: logs/provider_exports.asm and logs/driver_loader.asm.
- * Callback signatures also match the public SDK external-provider header.
- * Vulkan backend tag translation and dispatch layout are documented in REPORT.md.
- */
-typedef struct ProviderV2 {
-    uint32_t version;                    /* +00: 2 */
-    uint32_t padding;
-    uint64_t descriptor_type;            /* +08: 0x10000 = upscale create */
-    uint64_t implementation_id;          /* +10: output */
-    const char *implementation_name;     /* +18: output */
-    void *can_provide;                   /* +20: output */
-    void *create_context;                /* +28: output */
-    void *destroy_context;               /* +30: output */
-    void *configure;                     /* +38: output */
-    void *query;                         /* +40: output */
-    void *dispatch;                      /* +48: output */
-} ProviderV2;
-
-typedef struct ProviderSetting {
-    uint32_t value_type;                 /* +00: 0 = byte boolean */
-    uint32_t setting_id;                 /* +04: 0 = enable upscaler */
-    uint8_t enabled;                     /* +08 */
-    uint8_t padding[7];
-    struct ProviderSetting *next;        /* +10 */
-} ProviderSetting;
-
-typedef int32_t (*UpdateProvider)(ProviderV2 *, uint32_t);
-typedef int32_t (*UpdateProviderEx)(ProviderV2 *, uint32_t, const ProviderSetting *);
-
-_Static_assert(sizeof(void *) == 8, "Windows x64 required");
-_Static_assert(sizeof(ProviderV2) == 0x50, "table size");
-_Static_assert(offsetof(ProviderV2, descriptor_type) == 8, "descriptor offset");
-_Static_assert(offsetof(ProviderV2, dispatch) == 0x48, "dispatch offset");
-_Static_assert(sizeof(ProviderSetting) == 0x18, "setting size");
-_Static_assert(offsetof(ProviderSetting, next) == 0x10, "next offset");
-#endif
-/* ---- End AMD provider interface ---- */
 #include <vulkan/vulkan_core.h>
 __declspec(dllimport) int GetModuleHandleExA(uint32_t,const char *,void **);
 __declspec(dllimport) uint32_t GetModuleFileNameA(void *,char *,uint32_t);
@@ -152,8 +107,7 @@ typedef struct ApiHeader {uint64_t type;struct ApiHeader *next;} ApiHeader;
 /* ---- FFX dispatch and resource interface ---- */
 #ifndef NATIVE_FSR4_DISPATCH_ABI_H
 #define NATIVE_FSR4_DISPATCH_ABI_H
-/* Public FFX 1.1.4 resource/dispatch layout, checked against the 4.1.2
- * provider's dispatch loads. ApiHeader must be defined by the including file. */
+/* Public FFX resource and dispatch layout for the Vulkan upscaler. */
 typedef struct ResourceDescription {
     uint32_t type,format,width,height,depth,mip_count,flags,usage;
 } ResourceDescription;
@@ -179,45 +133,83 @@ _Static_assert(sizeof(DispatchDesc)==0x1b0,"dispatch ABI");
 /* ---- End FFX dispatch and resource interface ---- */
 typedef struct BackendVKDesc {ApiHeader header;VkDevice device;VkPhysicalDevice physical;PFN_vkGetDeviceProcAddr get_device_proc;} BackendVKDesc;
 typedef struct UpscaleDesc {ApiHeader header;uint32_t flags,render_width,render_height,output_width,output_height;void *message;} UpscaleDesc;
-typedef uint32_t (*CreateContext)(void **,const void *,const void *);
-typedef uint32_t (*DestroyContext)(void **,const void *);
-typedef uint32_t (*Operation)(void **,const void *);
-static ProviderV2 provider;
-static void *provider_module;
+/* Public descriptor types from ffx_api.h, ffx_api_vk.h and ffx_upscale.h. */
+enum {
+    BACKEND_VK_LEGACY = 3,
+    OVERRIDE_VERSION = 5,
+    GET_PROVIDER_VERSION = 6,
+    CREATE_UPSCALE = 0x10000,
+    DISPATCH_UPSCALE = 0x10001,
+    UPSCALE_API_VERSION = 0x1000b,
+    BACKEND_VK = 0x01000003,
+    FSR_4_1_2_API_VERSION = (4 << 22) | (1 << 12) | 2
+};
+
+static const uint64_t fsr_4_1_2_id = 0xf5a5ca1e01001002ull;
+
+typedef struct {
+    ApiHeader header;
+    uint64_t id;
+    const char *name;
+} ProviderVersion;
+
+static struct {
+    uint32_t (*create_context)(void **, ApiHeader *, const void *);
+    uint32_t (*destroy_context)(void **, const void *);
+    uint32_t (*configure)(void **, const ApiHeader *);
+    uint32_t (*query)(void **, ApiHeader *);
+    uint32_t (*dispatch)(void **, const ApiHeader *);
+} sdk;
+
 static PFN_vkGetDeviceProcAddr original_gdpa;
 static int init_state;
-static char directory[4096];
-static uint32_t directory_size;
 static uint64_t dispatch_count;
-__declspec(dllexport) uint32_t ffxCreateContext(void **,ApiHeader *,const void *);
-static void *load_local(const char *name){char path[4096];uint32_t i=0;memcpy(path,directory,directory_size);while(name[i] && directory_size+i<4095){path[directory_size+i]=name[i];++i;}path[directory_size+i]=0;return LoadLibraryExA(path,0,0);}
+__declspec(dllexport) uint32_t ffxCreateContext(void **, ApiHeader *, const void *);
+
 static int initialize(void) {
-    int expected=0;
-    if(__atomic_compare_exchange_n(&init_state,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
-        void *self=0;
-        if(!GetModuleHandleExA(5,(const char *)&ffxCreateContext,&self))goto fail;
-        uint32_t n=GetModuleFileNameA(self,directory,sizeof(directory));
-        if(!n || n>=sizeof(directory))goto fail;
-        for(uint32_t i=0;i<n;++i)if(directory[i]=='\\' || directory[i]=='/')directory_size=i+1;
-        if(!directory_size)goto fail;
-        char path[4096];const char *name="native-fsr4-bridge.log";uint32_t i=0;
-        memcpy(path,directory,directory_size);while(name[i]){path[directory_size+i]=name[i];++i;}path[directory_size+i]=0;
-        log_handle=CreateFileA(path,4,3,0,4,0x80,0);
-        out("native-fsr4-bridge: initializing experimental FSR 4.1.2 FP8 Vulkan provider\r\n");
-        if(!load_local("amd_fidelityfx_loader_vk.dll") || !load_local("amd_fidelityfx_upscaler_vk.dll"))goto fail;
-        provider_module=load_local("amdvkffx64.dll");if(!provider_module)goto fail;
-        UpdateProviderEx update=(UpdateProviderEx)GetProcAddress(provider_module,"UpdateFfxApiProviderEx");if(!update)goto fail;
-        provider.version=2;provider.descriptor_type=0x10000;
-        ProviderSetting setting={0};setting.enabled=1;
-        int32_t result=update(&provider,sizeof(provider),&setting);field("Provider registration HRESULT=",(uint32_t)result);
-        if(result || provider.implementation_id!=0xf5a5ca1e81001002ull)goto fail;
-        __atomic_store_n(&init_state,2,__ATOMIC_RELEASE);return 1;
-fail:
-        out("native-fsr4-bridge: initialization failed\r\n");__atomic_store_n(&init_state,-1,__ATOMIC_RELEASE);return 0;
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&init_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&init_state, __ATOMIC_ACQUIRE) == 1) Sleep(1);
+        return __atomic_load_n(&init_state, __ATOMIC_ACQUIRE) == 2;
     }
-    while(__atomic_load_n(&init_state,__ATOMIC_ACQUIRE)==1)Sleep(1);
-    return __atomic_load_n(&init_state,__ATOMIC_ACQUIRE)==2;
+
+    void *self = 0;
+    char path[4096];
+    if (!GetModuleHandleExA(5, (const char *)&ffxCreateContext, &self)) goto fail;
+    uint32_t length = GetModuleFileNameA(self, path, sizeof(path));
+    if (!length || length >= sizeof(path)) goto fail;
+    while (length && path[length - 1] != '\\' && path[length - 1] != '/') --length;
+    const char log_name[] = "native-fsr4-bridge.log";
+    const char loader_name[] = "amd_fidelityfx_loader_vk.dll";
+    if (!length || length + sizeof(loader_name) > sizeof(path)) goto fail;
+
+    memcpy(path + length, log_name, sizeof(log_name));
+    log_handle = CreateFileA(path, 4, 3, 0, 4, 0x80, 0);
+    out("native-fsr4-bridge: initializing SDK 2.4.0 Vulkan loader\r\n");
+    memcpy(path + length, loader_name, sizeof(loader_name));
+    void *loader = LoadLibraryExA(path, 0, 0);
+    if (!loader) {
+        out("Cannot load amd_fidelityfx_loader_vk.dll beside the bridge\r\n");
+        goto fail;
+    }
+    sdk.create_context = GetProcAddress(loader, "ffxCreateContext");
+    sdk.destroy_context = GetProcAddress(loader, "ffxDestroyContext");
+    sdk.configure = GetProcAddress(loader, "ffxConfigure");
+    sdk.query = GetProcAddress(loader, "ffxQuery");
+    sdk.dispatch = GetProcAddress(loader, "ffxDispatch");
+    if (!sdk.create_context || !sdk.destroy_context || !sdk.configure || !sdk.query || !sdk.dispatch) {
+        out("Vulkan loader is missing required FFX exports\r\n");
+        goto fail;
+    }
+    __atomic_store_n(&init_state, 2, __ATOMIC_RELEASE);
+    return 1;
+
+fail:
+    out("native-fsr4-bridge: initialization failed\r\n");
+    __atomic_store_n(&init_state, -1, __ATOMIC_RELEASE);
+    return 0;
 }
+
 static VkResult VKAPI_CALL create_shader(VkDevice device,const VkShaderModuleCreateInfo *info,const VkAllocationCallbacks *allocator,VkShaderModule *module) {
     size_t size=0;uint32_t *code=adapt_image_types(info->pCode,info->codeSize,&size);
     if(!code){out("native-fsr4-bridge: unsupported shader image interface\r\n");return VK_ERROR_INITIALIZATION_FAILED;}
@@ -235,66 +227,81 @@ static PFN_vkVoidFunction VKAPI_CALL adapted_gdpa(VkDevice device,const char *na
     if(eq(name,"vkCreateComputePipelines"))return (PFN_vkVoidFunction)create_compute;
     return original_gdpa(device,name);
 }
-__declspec(dllexport) uint32_t ffxCreateContext(void **context,ApiHeader *header,const void *allocator) {
-    if(!context || !header || header->type!=0x10000)return 6;
-    *context=0;if(!initialize())return 4;
-    const BackendVKDesc *backend=0;
-    struct {ApiHeader header;uint64_t version;} override={{5,0},0};
-    for(const ApiHeader *p=header->next;p;p=p->next) {
-        if(p->type==3 || p->type==0x01000003)backend=(const BackendVKDesc *)p;
-        else if(p->type==5)override.version=*(const uint64_t *)((const unsigned char *)p+16);
-        else if(p->type!=0x1000b){field("Unsupported create extension type=",p->type);return 2;}
-    }
-    if(!backend || !backend->device || !backend->physical || !backend->get_device_proc)return 6;
-    if(override.version && override.version!=provider.implementation_id)return 4;
-    original_gdpa=backend->get_device_proc;
-    BackendVKDesc backend_copy=*backend;backend_copy.header.type=0x01000003;backend_copy.get_device_proc=adapted_gdpa;
-    struct {ApiHeader header;uint32_t version;} version={{0x1000b,override.version?&override.header:0},0x1001001};
-    backend_copy.header.next=&version.header;
-    UpscaleDesc desc=*(const UpscaleDesc *)header;desc.header.next=&backend_copy.header;
-    field("Context flags=",desc.flags);
-    uint32_t result=((CreateContext)provider.create_context)(context,&desc,allocator);
-    field("Native Vulkan FSR4 CreateContext return=",result);
-    if(!result && *context) {
-        void *selected=((void **)*context)[1];
-        field("Selected provider object RVA=",(uintptr_t)selected-(uintptr_t)provider_module);
-        if((uintptr_t)selected-(uintptr_t)provider_module!=0x43cc190) {
-            ((DestroyContext)provider.destroy_context)(context,allocator);*context=0;
-            out("native-fsr4-bridge: refusing non-FP8 provider fallback\r\n");return 4;
+__declspec(dllexport) uint32_t ffxCreateContext(void **context, ApiHeader *header, const void *allocator) {
+    if (!context || !header || header->type != CREATE_UPSCALE) return 6;
+    *context = 0;
+    if (!initialize()) return 4;
+
+    const BackendVKDesc *backend = 0;
+    ApiHeader *override = 0;
+    for (ApiHeader *p = header->next; p; p = p->next) {
+        if (p->type == BACKEND_VK_LEGACY || p->type == BACKEND_VK) {
+            backend = (const BackendVKDesc *)p;
+        } else if (p->type == OVERRIDE_VERSION) {
+            override = p;
+        } else if (p->type != UPSCALE_API_VERSION) {
+            field("Unsupported create extension type=", p->type);
+            return 2;
         }
-        out("native-fsr4-bridge: FSR 4.1.2 FP8 native Vulkan context active\r\n");
     }
+    if (!backend || !backend->device || !backend->physical || !backend->get_device_proc) return 6;
+
+    /* Translate the game's legacy Vulkan descriptor and preserve any explicit version request. */
+    original_gdpa = backend->get_device_proc;
+    struct { ApiHeader header; uint32_t version; } version = {
+        { UPSCALE_API_VERSION, override }, FSR_4_1_2_API_VERSION
+    };
+    BackendVKDesc backend_copy = *backend;
+    backend_copy.header = (ApiHeader){ BACKEND_VK, &version.header };
+    backend_copy.get_device_proc = adapted_gdpa;
+    UpscaleDesc desc = *(const UpscaleDesc *)header;
+    desc.header.next = &backend_copy.header;
+
+    field("Context flags=", desc.flags);
+    uint32_t result = sdk.create_context(context, &desc.header, allocator);
+    field("Native Vulkan FSR4 CreateContext return=", result);
+    if (result) return result;
+    if (!*context) return 4;
+
+    /* The SDK can fall back to FSR 3 or 2 when the device lacks required features. */
+    ProviderVersion selected = { { GET_PROVIDER_VERSION, 0 }, 0, 0 };
+    result = sdk.query(context, &selected.header);
+    field("SDK version query=", result);
+    field("Selected SDK provider ID=", selected.id);
+    if (result || selected.id != fsr_4_1_2_id || !selected.name) {
+        out("native-fsr4-bridge: expected the SDK FSR 4.1.2 provider\r\n");
+        sdk.destroy_context(context, allocator);
+        *context = 0;
+        return result ? result : 4;
+    }
+    out("Active SDK provider: ");
+    out(selected.name);
+    out("\r\n");
+    return 0;
+}
+
+__declspec(dllexport) uint32_t ffxDestroyContext(void **context, const void *allocator) {
+    if (!context || !*context || !initialize()) return 6;
+    uint32_t result = sdk.destroy_context(context, allocator);
+    if (!result) *context = 0;
     return result;
 }
-__declspec(dllexport) uint32_t ffxDestroyContext(void **context,const void *allocator) {
-    if(!context || !*context || !initialize())return 6;
-    uint32_t result=((DestroyContext)provider.destroy_context)(context,allocator);if(!result)*context=0;return result;
+
+__declspec(dllexport) uint32_t ffxConfigure(void **context, const ApiHeader *header) {
+    if (!header || !initialize()) return 6;
+    return sdk.configure(context, header);
 }
-__declspec(dllexport) uint32_t ffxConfigure(void **context,const ApiHeader *header) {
-    if(!header || !initialize())return 6;
-    if(header->type==1 || header->type==7)return 0;
-    return ((Operation)provider.configure)(context,header);
+
+__declspec(dllexport) uint32_t ffxQuery(void **context, ApiHeader *header) {
+    if (!header || !initialize()) return 6;
+    return sdk.query(context, header);
 }
-__declspec(dllexport) uint32_t ffxQuery(void **context,ApiHeader *header) {
-    if(!header || !initialize())return 6;
-    if(header->type==4) {
-        struct Versions {ApiHeader header;uint64_t create_type;void *device;uint64_t *count,*ids;const char **names;};
-        struct Versions *v=(void *)header;if(!v->count)return 6;
-        uint64_t capacity=*v->count;*v->count=(v->create_type&0xff0000)==0x10000?1:0;
-        if(*v->count && capacity){if(v->ids)v->ids[0]=provider.implementation_id;if(v->names)v->names[0]="4.1.2 * native Vulkan FP8";}
-        return 0;
-    }
-    if(header->type==6) {
-        struct Version {ApiHeader header;uint64_t id;const char *name;};struct Version *v=(void *)header;
-        v->id=context && *context?provider.implementation_id:0;v->name=v->id?"4.1.2 * native Vulkan FP8":0;return 0;
-    }
-    return ((Operation)provider.query)(context,header);
-}
+
 __declspec(dllexport) uint32_t ffxDispatch(void **context,const ApiHeader *header) {
     if(!context || !*context || !header || !initialize())return 6;
     uint64_t count=__atomic_add_fetch(&dispatch_count,1,__ATOMIC_RELAXED);
     DispatchDesc local;
-    if(header->type==0x10001) {
+    if(header->type==DISPATCH_UPSCALE) {
         local=*(const DispatchDesc *)header;
         /* Normal operation is fixed at the previously tested controls=0.
          * No diagnostics file polling, motion overrides or periodic dumps. */
@@ -309,7 +316,7 @@ __declspec(dllexport) uint32_t ffxDispatch(void **context,const ApiHeader *heade
             field("Reset=",local.reset);field("Dispatch flags=",local.flags);
         }
     }
-    uint32_t result=((Operation)provider.dispatch)(context,header);
+    uint32_t result=sdk.dispatch(context,header);
     if(count==1 || result){field("Native Vulkan FSR4 dispatch count=",count);field("Native Vulkan FSR4 dispatch result=",result);}
     return result;
 }

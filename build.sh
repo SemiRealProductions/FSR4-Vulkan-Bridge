@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Build both custom components from bridge.c and layer.c.
-# Requires Python 3, GCC, Vulkan development/utility headers, Clang, lld-link
-# and Wine's Windows x64 kernel32 import library. Nothing is installed globally.
+# Build the bridge and optional Linux helper, or use --bridge-only for Deadlock.
 # Override the three FSR_PROBE_* paths below for a different toolchain layout.
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
@@ -9,13 +7,25 @@ compiler=${FSR_PROBE_CLANG:-/usr/lib64/rocm/llvm/bin/clang}
 linker=${FSR_PROBE_LINKER:-/usr/lib64/rocm/llvm/bin/lld-link}
 kernel32_import=${FSR_PROBE_KERNEL32_IMPORT:-/opt/wine-staging/lib64/wine/x86_64-windows/libkernel32.a}
 
-for tool in "$compiler" "$linker" gcc python3; do
+case "${1:-}" in
+  ""|--bridge-only) ;;
+  *) printf 'Usage: %s [--bridge-only]\n' "$0" >&2; exit 1 ;;
+esac
+
+tools=("$compiler" "$linker")
+dependencies=("$kernel32_import" /usr/include/vulkan/vulkan_core.h)
+if [[ ${1:-} != --bridge-only ]]; then
+  tools+=(gcc python3)
+  dependencies+=(/usr/include/vulkan/vk_layer.h /usr/include/vulkan/utility/vk_struct_helper.hpp)
+fi
+
+for tool in "${tools[@]}"; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     printf 'Required build tool not found: %s\n' "$tool" >&2
     exit 1
   fi
 done
-for dependency in "$kernel32_import" /usr/include/vulkan/vulkan_core.h /usr/include/vulkan/vk_layer.h /usr/include/vulkan/utility/vk_struct_helper.hpp; do
+for dependency in "${dependencies[@]}"; do
   if [ ! -r "$dependency" ]; then
     printf 'Required development file not found: %s\n' "$dependency" >&2
     exit 1
@@ -32,6 +42,12 @@ mkdir -p build
 "$linker" /machine:x64 /dll /noentry /nodefaultlib \
   /out:build/amd_fidelityfx_vk.dll build/ffx_native_bridge.obj \
   "$kernel32_import"
+
+printf 'Built build/amd_fidelityfx_vk.dll\n'
+printf 'For Deadlock, copy the bridge and the two SDK 2.4.0 Vulkan DLLs listed in README.md beside deadlock.exe.\n'
+if [[ ${1:-} == --bridge-only ]]; then
+  exit 0
+fi
 
 # Generate exact Vulkan pNext structure sizes from the installed headers.
 # This is a generated build file, not another source file to maintain.
@@ -69,7 +85,4 @@ PY
 # Hidden hooks prevent accidental Vulkan interposition before the loader runs.
 gcc -std=c11 -shared -fPIC -fvisibility=hidden -O2 -Wall -Wextra -Werror -Wno-misleading-indentation \
   -Ibuild layer.c -o build/libnative_fsr4_layer.so -lpthread -ldl -Wl,-Bsymbolic
-printf 'Built build/amd_fidelityfx_vk.dll and build/libnative_fsr4_layer.so\n'
-printf '%s\n' \
-  'For Deadlock, follow README.md to copy the bridge and three AMD DLLs beside deadlock.exe.' \
-  'For Enshrouded, use OptiScaler 0.9.5 or newer.'
+printf 'Built build/libnative_fsr4_layer.so\n'
