@@ -17,7 +17,13 @@ Tested with Deadlock build 27678042 on an RX 9070 XT using RADV 26.3.2 and GE-Pr
    | [AMD FSR SDK 2.4.0](https://gpuopen.com/amd-fsr-sdk/) → `Kits/FidelityFX/signedbin/` | `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll` |
    | [AMD Adrenalin 26.10.1 for Windows 11](https://www.amd.com/en/support/downloads/drivers.html/graphics/radeon-rx/radeon-rx-9000-series/amd-radeon-rx-9070-xt.html) | `amdvkffx64.dll` |
 
-   Use 7-Zip to extract the driver package and find `amdvkffx64.dll` under `Packages/Drivers/Display/WT6A_INF/B026676/`. The bridge expects this specific provider. Use the SDK’s Vulkan DLLs directly.
+   The SDK includes native Vulkan FSR4 support. This bridge also calls `UpdateFfxApiProviderEx` from `amdvkffx64.dll`, which is absent from SDK 2.4.0.
+
+   If you already have the provider, check it with `sha256sum amdvkffx64.dll`. Reuse it if the hash matches the tested copy below. Otherwise, extract the driver package with 7-Zip and copy the DLL from `Packages/Drivers/Display/WT6A_INF/B026676/`.
+
+   ```text
+   80e761f7c8c0ec8ead7b321df01911baaf917defae51388d29eaecb1d6bc58bd
+   ```
 
 5. For a local test, set the Steam launch options to `%command% -insecure -vulkan`. Select **FSR3** in Deadlock’s upscaling settings and enter the Hero Sandbox.
 
