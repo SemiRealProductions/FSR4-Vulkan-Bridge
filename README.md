@@ -12,7 +12,7 @@ Tested with Deadlock build 27678042 on an RX 9070 XT using RADV 26.3.2 and GE-Pr
 4. Copy these three files beside `deadlock.exe` with their original names.
 
    - From `build/` in this repository, copy `amd_fidelityfx_vk.dll`.
-   - From [AMD FSR SDK 2.4.0](https://gpuopen.com/amd-fsr-sdk/) under `Kits/FidelityFX/signedbin/`, copy `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`.
+   - From [AMD FSR SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases) under `Kits/FidelityFX/signedbin/`, copy `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`.
 
 5. For a local test, set Steam launch options to `%command% -insecure -vulkan`. Select **FSR3** in Deadlock’s upscaling settings and enter the Hero Sandbox.
 
